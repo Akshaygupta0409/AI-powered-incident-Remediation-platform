@@ -4,3 +4,6 @@ __pycache__/
 .env
 .pytest_cache/
 .DS_Store
+/AGENTS.md
+/Tracker.md
+.local/

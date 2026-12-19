@@ -1,0 +1,20 @@
+groups:
+  - name: astronomy-shop-payment
+    interval: 15s
+    rules:
+      - alert: HighPaymentErrorRate
+        # The OpenTelemetry Collector generates call counters from the payment
+        # service's traces. Divide the rate of failed charge calls by the total
+        # charge-call rate to calculate the percentage that failed.
+        expr: |
+          100 * sum(rate(traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_ERROR"}[3m]))
+          / sum(rate(traces_span_metrics_calls_total{service_name="payment",span_name="charge"}[3m])) > 20
+        # Require the failure rate to stay high briefly before creating an alert.
+        for: 30s
+        labels:
+          severity: critical
+          service: payment
+          environment: demo
+        annotations:
+          summary: Payment service error rate is high
+          description: 'Payment charge errors exceed 20% over the last 3 minutes (observed {{ printf "%.1f" $value }}%).'

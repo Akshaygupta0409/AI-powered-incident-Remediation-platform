@@ -1,0 +1,59 @@
+rule_files:
+  - payment-rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  # 90 out of every 100 payment calls fail, so the alert should fire.
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_UNSET"}'
+        values: '0+10x7'
+      - series: 'traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_ERROR"}'
+        values: '0+90x7'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighPaymentErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment
+              environment: demo
+            exp_annotations:
+              summary: Payment service error rate is high
+              description: 'Payment charge errors exceed 20% over the last 3 minutes (observed 90.0%).'
+
+  # Most payments succeed, so the alert should remain inactive.
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_UNSET"}'
+        values: '0+90x7'
+      - series: 'traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_ERROR"}'
+        values: '0+10x7'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighPaymentErrorRate
+        exp_alerts: []
+
+  # The failed-call counter stops increasing while successful calls continue.
+  # Once the old failures are outside the three-minute window, the alert clears.
+  - interval: 1m
+    input_series:
+      - series: 'traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_UNSET"}'
+        values: '0+10x5 150+100x5'
+      - series: 'traces_span_metrics_calls_total{service_name="payment",span_name="charge",status_code="STATUS_CODE_ERROR"}'
+        values: '0+90x5 450+0x5'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighPaymentErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment
+              environment: demo
+            exp_annotations:
+              summary: Payment service error rate is high
+              description: 'Payment charge errors exceed 20% over the last 3 minutes (observed 90.0%).'
+      - eval_time: 10m
+        alertname: HighPaymentErrorRate
+        exp_alerts: []

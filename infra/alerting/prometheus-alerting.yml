@@ -1,0 +1,9 @@
+# These settings are appended to the pinned demo's Prometheus configuration.
+# Prometheus evaluates the rules and forwards firing and resolved alerts to Alertmanager.
+rule_files:
+  - /etc/prometheus/payment-rules.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]

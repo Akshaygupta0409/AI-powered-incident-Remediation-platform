@@ -1,0 +1,54 @@
+# This file is the final layer of the upstream OpenTelemetry demo's Compose setup.
+# It connects the demo's monitoring services to our incident platform.
+services:
+  incident-api:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  alertmanager:
+    image: quay.io/prometheus/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ../../infra/alerting/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    depends_on:
+      incident-api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  prometheus:
+    # Keep the upstream telemetry settings and mount our additional alerting rules.
+    volumes: !override
+      - ./.incident-prometheus.yml:/etc/prometheus/prometheus-config.yaml:ro
+      - ../../infra/alerting/payment-rules.yml:/etc/prometheus/payment-rules.yml:ro
+    ports: !override
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      alertmanager:
+        condition: service_started
+
+  frontend-proxy:
+    ports: !override
+      - "127.0.0.1:8080:8080"
+
+  jaeger:
+    ports: !override
+      - "127.0.0.1:16686:16686"
+
+  opensearch:
+    # Use a separate host port so this demo can coexist with an Elasticsearch installation.
+    ports: !override
+      - "127.0.0.1:19200:9200"

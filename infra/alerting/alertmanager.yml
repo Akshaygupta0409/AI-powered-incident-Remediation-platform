@@ -1,0 +1,15 @@
+# Alertmanager groups alerts for the same service and sends them to our webhook.
+route:
+  receiver: incident-platform
+  group_by: [alertname, service]
+  group_wait: 5s
+  group_interval: 15s
+  repeat_interval: 5m
+
+receivers:
+  - name: incident-platform
+    webhook_configs:
+      # Both containers are on the same Docker network, so Alertmanager can use
+      # the API service name instead of a machine-specific host address.
+      - url: http://incident-api:8000/webhooks/alertmanager
+        send_resolved: true
