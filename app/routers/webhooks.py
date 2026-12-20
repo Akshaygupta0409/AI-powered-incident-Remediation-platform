@@ -1,8 +1,12 @@
 import logging
+from typing import Annotated
 
-from fastapi import APIRouter, status
+from aiokafka.errors import KafkaError
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
+from app.schemas.alert_event import build_alert_events
 from app.schemas.alertmanager import AlertmanagerWebhook, AlertmanagerWebhookResponse
+from app.services.kafka import KafkaAlertPublisher
 
 
 logger = logging.getLogger(__name__)
@@ -11,11 +15,21 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["Webhooks"])
 
 
-@router.post("/alertmanager", status_code=status.HTTP_200_OK)
+def get_alert_publisher(request: Request) -> KafkaAlertPublisher:
+    """Return the shared Kafka publisher initialized during API startup."""
+    return request.app.state.alert_publisher
+
+
+@router.post(
+    "/alertmanager",
+    status_code=status.HTTP_200_OK,
+    responses={503: {"description": "Kafka alert publishing unavailable"}},
+)
 async def receive_alertmanager_webhook(
     payload: AlertmanagerWebhook,
+    publisher: Annotated[KafkaAlertPublisher, Depends(get_alert_publisher)],
 ) -> AlertmanagerWebhookResponse:
-    """Receive and validate a notification from Prometheus Alertmanager."""
+    """Receive, validate, and persist alerts from Prometheus Alertmanager."""
 
     # FastAPI validates the incoming JSON using the AlertmanagerWebhook model
     # before calling this function. Invalid requests automatically receive a 422.
@@ -30,6 +44,19 @@ async def receive_alertmanager_webhook(
         payload.truncated_alerts,
     )
 
-    # For this milestone, the API acknowledges receipt of the validated alerts.
-    # Kafka publishing and asynchronous investigation will be added in the next phase.
+    # Alertmanager can group several alerts in one webhook. Each alert becomes
+    # its own Kafka event so future workers can investigate it independently.
+    events = build_alert_events(payload)
+    try:
+        await publisher.publish(events)
+    except (KafkaError, TimeoutError) as error:
+        # Alertmanager retries server errors. Return 503 if Kafka delivery could
+        # not be confirmed so the sender can retry instead of losing an alert.
+        logger.warning("Kafka alert delivery could not be confirmed: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to persist alerts to Kafka. Retry the notification.",
+        ) from error
+
+    # Return a successful acknowledgement only when Kafka confirms every event.
     return AlertmanagerWebhookResponse(alerts_received=alerts_received)

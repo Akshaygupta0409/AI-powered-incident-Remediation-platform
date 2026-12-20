@@ -10,7 +10,7 @@ demo_version="3.2.0"
 demo_commit="a099e92e31106ccd7466378655365bcafbfd5ccf"
 
 if [[ $# -eq 0 ]]; then
-    echo "Usage: bash scripts/alert-demo.sh {up|down|ps|logs|fault-on|fault-off}"
+    echo "Usage: bash scripts/alert-demo.sh {up|down|ps|logs|messages|fault-on|fault-off}"
     exit 1
 fi
 
@@ -46,6 +46,15 @@ case "$action" in
         ;;
     down|ps|logs)
         "${compose[@]}" "$action" "$@"
+        ;;
+    messages)
+        # Read the retained Kafka records from the beginning without committing
+        # offsets for our future investigation consumer group.
+        "${compose[@]}" exec -T incident-kafka /opt/kafka/bin/kafka-console-consumer.sh \
+            --bootstrap-server incident-kafka:29092 \
+            --topic "${KAFKA_ALERT_TOPIC:-incident.alerts.v1}" --from-beginning \
+            --formatter-property print.key=true --formatter-property print.partition=true \
+            --formatter-property print.offset=true "$@"
         ;;
     fault-on|fault-off)
         # Change the demo's existing payment feature flag. The flag service watches

@@ -11,7 +11,9 @@ class AlertmanagerAlert(BaseModel):
     """A single alert inside an Alertmanager webhook notification."""
 
     # Keep additional fields if Alertmanager adds more information in the future.
-    model_config = ConfigDict(extra="allow")
+    # Accept the original JSON aliases and the normalized Python field names so
+    # stored Kafka records can be validated using this same model.
+    model_config = ConfigDict(extra="allow", validate_by_alias=True, validate_by_name=True)
 
     status: AlertStatus
 
@@ -31,10 +33,11 @@ class AlertmanagerAlert(BaseModel):
     fingerprint: str
 
 
-class AlertmanagerWebhook(BaseModel):
-    """The complete default JSON notification sent by Prometheus Alertmanager."""
+class AlertmanagerNotification(BaseModel):
+    """Information shared by every alert in one Alertmanager notification."""
 
-    model_config = ConfigDict(extra="allow")
+    # Kafka stores this group metadata using Python-style field names.
+    model_config = ConfigDict(extra="allow", validate_by_alias=True, validate_by_name=True)
 
     version: str
     receiver: str
@@ -55,12 +58,16 @@ class AlertmanagerWebhook(BaseModel):
     # Older Alertmanager versions may omit the notification reason.
     notification_reason: str | None = None
 
+
+class AlertmanagerWebhook(AlertmanagerNotification):
+    """The complete default JSON notification sent by Prometheus Alertmanager."""
+
     # Each item contains the evidence needed to identify and investigate an alert.
     alerts: list[AlertmanagerAlert]
 
 
 class AlertmanagerWebhookResponse(BaseModel):
-    """Acknowledgement returned after a valid webhook request is received."""
+    """Acknowledgement returned after all alerts have been published to Kafka."""
 
     status: Literal["received"] = "received"
     alerts_received: int

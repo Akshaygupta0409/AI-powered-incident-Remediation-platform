@@ -2,7 +2,7 @@
 
 ## Local alert ingestion demo
 
-The platform receives alerts from Prometheus Alertmanager through FastAPI. We use the open-source [OpenTelemetry Astronomy Shop](https://github.com/open-telemetry/opentelemetry-demo) as a monitored microservices application with controllable failure scenarios and correlated telemetry.
+The platform receives alerts from Prometheus Alertmanager through FastAPI and persists individual alert events in Apache Kafka. We use the open-source [OpenTelemetry Astronomy Shop](https://github.com/open-telemetry/opentelemetry-demo) as a monitored microservices application with controllable failure scenarios and correlated telemetry.
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,7 @@ flowchart LR
     B --> C[Prometheus]
     C --> D[Alertmanager]
     D --> E[FastAPI webhook]
+    E --> K[Kafka alert events]
     B --> F[Jaeger]
     B --> G[OpenSearch]
 ```
@@ -27,6 +28,7 @@ bash scripts/alert-demo.sh ps
 | --- | --- |
 | Astronomy Shop | http://127.0.0.1:8080 |
 | FastAPI documentation | http://127.0.0.1:8000/docs |
+| Kafka broker | `localhost:9092` |
 | Prometheus | http://127.0.0.1:9090 |
 | Alertmanager | http://127.0.0.1:9093 |
 | Jaeger | http://127.0.0.1:16686/jaeger/ui/ |
@@ -49,7 +51,19 @@ After a firing alert arrives, disable the simulated failure in another terminal.
 bash scripts/alert-demo.sh fault-off
 ```
 
-As successful payments replace failed calls in the metrics window, Prometheus clears the alert and Alertmanager sends a `resolved` webhook. Both notifications are delivered to `POST /webhooks/alertmanager`. The current endpoint validates and acknowledges the payload. Kafka publishing is the next integration phase.
+As successful payments replace failed calls in the metrics window, Prometheus clears the alert and Alertmanager sends a `resolved` webhook. Both notifications are delivered to `POST /webhooks/alertmanager`. The endpoint validates each notification and returns HTTP 200 after Kafka acknowledges all individual alert events. Invalid input returns HTTP 422. Unconfirmed Kafka delivery returns HTTP 503 so Alertmanager can retry.
+
+### Inspect persisted alerts
+
+The local Kafka broker creates the `incident.alerts.v1` topic with three partitions. Each alert becomes a JSON event containing a stable event ID, an incident key, the normalized alert, its notification metadata, and the receipt timestamp. The incident key routes firing and resolved events from the same lifecycle to the same partition. Consumers can identify repeated deliveries using the event ID.
+
+```bash
+bash scripts/alert-demo.sh messages
+```
+
+Press Ctrl+C to finish reading. The output includes the Kafka key, partition, offset, and JSON value. The Kafka message log is stored in the `incident-kafka-data` named Docker volume, with no time-based expiry for this local topic. The volume survives ordinary `down`, `up`, and container recreation. The demo uses one broker. Production replication and retention will be configured when the deployment topology is established.
+
+The API connects to Kafka using `KAFKA_BOOTSTRAP_SERVERS`, publishes to `KAFKA_ALERT_TOPIC`, and bounds delivery confirmation using `KAFKA_PUBLISH_TIMEOUT_SECONDS` (default 10 seconds). The Compose setup creates the topic and starts Kafka before the API.
 
 Stop the demo when finished.
 

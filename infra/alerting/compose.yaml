@@ -1,12 +1,78 @@
 # This file is the final layer of the upstream OpenTelemetry demo's Compose setup.
 # It connects the demo's monitoring services to our incident platform.
 services:
+  incident-kafka:
+    # A single Kafka broker/controller is enough for the local demo. The named
+    # volume keeps its message log when the container is restarted or recreated.
+    image: apache/kafka:4.4.0
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      CLUSTER_ID: "4L6g3nShT-eMCtK--X86sw"
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: "1@incident-kafka:29093"
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      # Containers connect using the Docker service name. Python running on the
+      # host connects through localhost and receives the matching advertised address.
+      KAFKA_LISTENERS: "INTERNAL://:29092,CONTROLLER://:29093,HOST://:9092"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://incident-kafka:29092,HOST://localhost:9092"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,HOST:PLAINTEXT"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    volumes:
+      - incident-kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:29092", "--list"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 10
+    restart: unless-stopped
+
+  incident-kafka-init:
+    # Create the versioned topic before FastAPI starts. Retain the local alert
+    # history on disk until we establish a production retention policy.
+    image: apache/kafka:4.4.0
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh"]
+    command:
+      - --bootstrap-server
+      - incident-kafka:29092
+      - --create
+      - --if-not-exists
+      - --topic
+      - ${KAFKA_ALERT_TOPIC:-incident.alerts.v1}
+      - --partitions
+      - "3"
+      - --replication-factor
+      - "1"
+      - --config
+      - retention.ms=-1
+    depends_on:
+      incident-kafka:
+        condition: service_healthy
+
   incident-api:
     build:
       context: ../..
       dockerfile: Dockerfile
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: incident-kafka:29092
+      KAFKA_ALERT_TOPIC: ${KAFKA_ALERT_TOPIC:-incident.alerts.v1}
+      KAFKA_PUBLISH_TIMEOUT_SECONDS: ${KAFKA_PUBLISH_TIMEOUT_SECONDS:-10}
+    depends_on:
+      incident-kafka-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
@@ -52,3 +118,6 @@ services:
     # Use a separate host port so this demo can coexist with an Elasticsearch installation.
     ports: !override
       - "127.0.0.1:19200:9200"
+
+volumes:
+  incident-kafka-data:
