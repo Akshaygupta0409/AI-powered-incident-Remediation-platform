@@ -10,7 +10,7 @@ demo_version="3.2.0"
 demo_commit="a099e92e31106ccd7466378655365bcafbfd5ccf"
 
 if [[ $# -eq 0 ]]; then
-    echo "Usage: bash scripts/alert-demo.sh {up|down|ps|logs|messages|fault-on|fault-off}"
+    echo "Usage: bash scripts/alert-demo.sh {up|down|ps|logs|messages|db|fault-on|fault-off}"
     exit 1
 fi
 
@@ -32,7 +32,15 @@ fi
 # file. Start from the demo directory and add our alerting layer at the end.
 cd "$demo_dir"
 export DEMO_VERSION="$demo_version"
-compose=(docker compose --project-name incident-otel-demo --env-file .env --env-file .env.override
+
+# Generate a random password once for the local incident database. The file is
+# inside the ignored .local directory and is readable only by its owner.
+database_env="$platform_root/.local/incident-db.env"
+if [[ ! -f "$database_env" ]]; then
+    (umask 077; python3 -c 'import secrets; print("INCIDENT_DB_PASSWORD=" + secrets.token_hex(32))' > "$database_env")
+fi
+
+compose=(docker compose --project-name incident-otel-demo --env-file .env --env-file .env.override --env-file "$database_env"
     -f compose.yaml -f compose.observability.yaml -f compose.extras.yaml
     -f "$platform_root/infra/alerting/compose.yaml")
 
@@ -55,6 +63,10 @@ case "$action" in
             --topic "${KAFKA_ALERT_TOPIC:-incident.alerts.v1}" --from-beginning \
             --formatter-property print.key=true --formatter-property print.partition=true \
             --formatter-property print.offset=true "$@"
+        ;;
+    db)
+        # Inspect the dedicated incident database using its PostgreSQL client.
+        "${compose[@]}" exec -T incident-db psql -U incident_app -d incident_platform "$@"
         ;;
     fault-on|fault-off)
         # Change the demo's existing payment feature flag. The flag service watches

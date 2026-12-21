@@ -61,6 +61,7 @@ services:
         condition: service_healthy
 
   incident-api:
+    image: incident-remediation-platform:local
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -79,6 +80,47 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  incident-db:
+    # Use a dedicated database for our platform's incidents, separate from the
+    # Astronomy Shop's own product catalog database. PostgreSQL 19 stores its
+    # version-specific data directory under /var/lib/postgresql.
+    image: postgres:19.0
+    environment:
+      POSTGRES_DB: incident_platform
+      POSTGRES_USER: incident_app
+      POSTGRES_PASSWORD: ${INCIDENT_DB_PASSWORD:?Run the alert demo script to create the local database credentials}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - incident-postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U incident_app -d incident_platform"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  incident-worker:
+    # Reuse the application image but run an independent Kafka consumer process.
+    image: incident-remediation-platform:local
+    command: ["python", "-m", "app.workers.incident_consumer"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: incident-kafka:29092
+      KAFKA_ALERT_TOPIC: ${KAFKA_ALERT_TOPIC:-incident.alerts.v1}
+      KAFKA_INCIDENT_CONSUMER_GROUP: ${KAFKA_INCIDENT_CONSUMER_GROUP:-incident-persistence-v1}
+      PGHOST: incident-db
+      PGPORT: "5432"
+      PGDATABASE: incident_platform
+      PGUSER: incident_app
+      PGPASSWORD: ${INCIDENT_DB_PASSWORD:?Run the alert demo script to create the local database credentials}
+    depends_on:
+      incident-kafka-init:
+        condition: service_completed_successfully
+      incident-db:
+        condition: service_healthy
+    restart: unless-stopped
 
   alertmanager:
     image: quay.io/prometheus/alertmanager:v0.35.1
@@ -121,3 +163,4 @@ services:
 
 volumes:
   incident-kafka-data:
+  incident-postgres-data:
